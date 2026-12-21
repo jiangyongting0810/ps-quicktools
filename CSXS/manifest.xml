@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ExtensionManifest Version="7.0"
+  ExtensionBundleId="com.quicktools.ps.toolbox"
+  ExtensionBundleVersion="1.0.0"
+  ExtensionBundleName="PS 常用工具箱"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+
+  <ExtensionList>
+    <Extension Id="com.quicktools.ps.toolbox.panel" Version="1.0.0" />
+  </ExtensionList>
+
+  <ExecutionEnvironment>
+    <HostList>
+      <Host Name="PHSP" Version="[19.0,99.9]" />
+      <Host Name="PHXS" Version="[19.0,99.9]" />
+    </HostList>
+    <LocaleList>
+      <Locale Code="All" />
+    </LocaleList>
+    <RequiredRuntimeList>
+      <RequiredRuntime Name="CSXS" Version="9.0" />
+    </RequiredRuntimeList>
+  </ExecutionEnvironment>
+
+  <DispatchInfoList>
+    <Extension Id="com.quicktools.ps.toolbox.panel">
+      <DispatchInfo>
+        <Resources>
+          <MainPath>./index.html</MainPath>
+          <ScriptPath>./jsx/host.jsx</ScriptPath>
+          <CEFCommandLine>
+            <Parameter>--allow-file-access</Parameter>
+            <Parameter>--allow-file-access-from-files</Parameter>
+            <Parameter>--enable-nodejs</Parameter>
+            <Parameter>--mixed-context</Parameter>
+          </CEFCommandLine>
+        </Resources>
+        <Lifecycle>
+          <AutoVisible>true</AutoVisible>
+        </Lifecycle>
+        <UI>
+          <Type>Panel</Type>
+          <Menu>常用工具箱</Menu>
+          <Geometry>
+            <Size>
+              <Height>68</Height>
+              <Width>1040</Width>
+            </Size>
+            <MinSize>
+              <Height>54</Height>
+              <Width>240</Width>
+            </MinSize>
+            <MaxSize>
+              <Height>600</Height>
+              <Width>1400</Width>
+            </MaxSize>
+          </Geometry>
+          <Icons>
+            <Icon Type="Normal">./icons/light.png</Icon>
+            <Icon Type="RollOver">./icons/light.png</Icon>
+            <Icon Type="DarkNormal">./icons/dark.png</Icon>
+            <Icon Type="DarkRollOver">./icons/dark.png</Icon>
+          </Icons>
+        </UI>
+      </DispatchInfo>
+    </Extension>
+  </DispatchInfoList>
+</ExtensionManifest>
