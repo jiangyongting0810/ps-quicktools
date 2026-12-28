@@ -5,16 +5,15 @@ const STORAGE_KEYS = {
   MULTI_LAYER: "psqt_multi_layer",
   STRETCH_FIT: "psqt_stretch_fit",
   EXPORT_TIMESTAMP: "psqt_export_timestamp",
-  TRIM_EXPORT_PNG: "psqt_trim_export_png",
+  REPAINT_DIFF: "psqt_repaint_diff",
   EXPORT_JPG_DIR: "psqt_export_jpg_dir",
-  EXPORT_PNG_DIR: "psqt_export_png_dir",
   JPG_QUALITY: "psqt_jpg_quality",
   FOLDER_1: "psqt_quick_folder_1",
   FOLDER_2: "psqt_quick_folder_2",
   APPS: "psqt_quick_apps"
 };
 
-const EXPECTED_HOST_VERSION = "2.0.0";
+const EXPECTED_HOST_VERSION = "2.5.0";
 
 // Cached DOM references
 const btnLevelsClip = document.getElementById("btn-levels-clip");
@@ -23,9 +22,16 @@ const btnToggleSnap = document.getElementById("btn-toggle-snap");
 const btnResize1440 = document.getElementById("btn-resize-1440");
 const btnBlackMask = document.getElementById("btn-black-mask");
 const btnFitCanvas = document.getElementById("btn-fit-canvas");
+const btnAlignLeft = document.getElementById("btn-align-left");
+const btnAlignCenter = document.getElementById("btn-align-center");
+const btnAlignRight = document.getElementById("btn-align-right");
+const btnCopyTextStyle = document.getElementById("btn-copy-text-style");
+const btnPasteTextStyle = document.getElementById("btn-paste-text-style");
+const btnRepaintCapture = document.getElementById("btn-repaint-capture");
+const btnRepaintPaste = document.getElementById("btn-repaint-paste");
+const btnRepaintFinish = document.getElementById("btn-repaint-finish");
 const btnTrimTransparent = document.getElementById("btn-trim-transparent");
 const btnExportJpg = document.getElementById("btn-export-jpg");
-const btnExportPng = document.getElementById("btn-export-png");
 const btnFolder1 = document.getElementById("btn-folder-1");
 const btnFolder2 = document.getElementById("btn-folder-2");
 const btnAppLauncher = document.getElementById("btn-app-launcher");
@@ -48,12 +54,10 @@ const optMultiLayer = document.getElementById("opt-multi-layer");
 const optPreferDocDir = document.getElementById("opt-prefer-doc-dir");
 const optStretchFit = document.getElementById("opt-stretch-fit");
 const optExportTimestamp = document.getElementById("opt-export-timestamp");
-const optTrimExportPng = document.getElementById("opt-trim-export-png");
+const optRepaintDiff = document.getElementById("opt-repaint-diff");
 const selectJpgQuality = document.getElementById("select-jpg-quality");
 const exportJpgPathEl = document.getElementById("export-jpg-path");
 const btnPickExportJpg = document.getElementById("btn-pick-export-jpg");
-const exportPngPathEl = document.getElementById("export-png-path");
-const btnPickExportPng = document.getElementById("btn-pick-export-png");
 const saveDirLabel = document.getElementById("save-dir-label");
 const btnPickDir = document.getElementById("btn-pick-dir");
 
@@ -76,15 +80,21 @@ const ACTION_BUTTONS = [
   btnResize1440,
   btnBlackMask,
   btnFitCanvas,
+  btnAlignLeft,
+  btnAlignCenter,
+  btnAlignRight,
+  btnCopyTextStyle,
+  btnPasteTextStyle,
+  btnRepaintCapture,
+  btnRepaintPaste,
+  btnRepaintFinish,
   btnTrimTransparent,
   btnExportJpg,
-  btnExportPng,
   btnFolder1,
   btnFolder2,
   btnAppLauncher,
   btnPickDir,
   btnPickExportJpg,
-  btnPickExportPng,
   btnPickFolder1,
   btnPickFolder2,
   btnAddApp
@@ -96,10 +106,14 @@ let cachedExtRootWin = "";
 let cachedHostJsxPosix = "";
 let cachedNode = null;
 let hostScriptVerified = false;
+let bootBundleMtime = 0;
 
 let isActionRunning = false;
 let isSnapRefreshing = false;
 let lastSnapRenderKey = "";
+let lastTextAlignKey = "";
+let lastCopiedSummaryKey = "";
+let lastRepaintStateKey = "";
 let lastSnapCheckTime = 0;
 let snapDebounceTimer = null;
 
@@ -110,7 +124,6 @@ let isSettingsAppsDirty = true;
 const appState = {
   lastSaveDir: "",
   exportJpgDir: "",
-  exportPngDir: "",
   folder1: { label: "目录1", path: "" },
   folder2: { label: "目录2", path: "" },
   apps: []
@@ -157,6 +170,38 @@ function getNodeModules() {
     cachedNode = false;
     return null;
   }
+}
+
+function getBundleMaxMtime() {
+  try {
+    const node = getNodeModules();
+    if (!node) return 0;
+    getCepBridge();
+    const files = ["index.html", "index.js", "styles.css", "jsx\\host.jsx"];
+    let maxTime = 0;
+    for (let i = 0; i < files.length; i++) {
+      const full = node.path.join(cachedExtRootWin, files[i]);
+      if (node.fs.existsSync(full)) {
+        const t = node.fs.statSync(full).mtimeMs;
+        if (t > maxTime) maxTime = t;
+      }
+    }
+    return maxTime;
+  } catch (_) {
+    return 0;
+  }
+}
+
+function checkHotReloadOnDisk() {
+  if (isActionRunning || bootBundleMtime <= 0) return false;
+  const currentMax = getBundleMaxMtime();
+  if (currentMax > bootBundleMtime + 50) {
+    bootBundleMtime = currentMax;
+    hostScriptVerified = false;
+    window.location.reload();
+    return true;
+  }
+  return false;
 }
 
 function rawEvalScript(script, timeoutMs = 0) {
@@ -210,15 +255,20 @@ async function reloadHostScript() {
 async function callHostJson(callExpr, options = {}) {
   const { timeoutMs = 15000 } = options;
 
-  let expr = callExpr;
   if (!hostScriptVerified) {
     getCepBridge();
-    expr = `(typeof PSQT_HOST_VERSION === "string" && PSQT_HOST_VERSION === ${JSON.stringify(
-      EXPECTED_HOST_VERSION
-    )}) ? (${callExpr}) : ($.evalFile(${JSON.stringify(cachedHostJsxPosix)}), (${callExpr}))`;
+    const verRaw = await rawEvalScript(
+      'typeof PSQT_HOST_VERSION === "string" ? PSQT_HOST_VERSION : ""',
+      4000
+    );
+    if (verRaw !== EXPECTED_HOST_VERSION) {
+      await reloadHostScript();
+    } else {
+      hostScriptVerified = true;
+    }
   }
 
-  let raw = await rawEvalScript(expr, timeoutMs);
+  let raw = await rawEvalScript(callExpr, timeoutMs);
 
   if (!raw || raw === "EvalScript error." || raw === "undefined") {
     // Self-heal once by reloading host.jsx and retrying.
@@ -265,6 +315,11 @@ function syncPhotoshopTheme() {
     root.setProperty("--btn-hover", isLight ? "rgba(0,0,0,0.12)" : "rgba(255,255,255,0.15)");
     root.setProperty("--panel-bg", isLight ? "rgba(0,0,0,0.04)" : "rgba(255,255,255,0.04)");
     root.setProperty("--input-bg", isLight ? "rgba(255,255,255,0.8)" : "rgba(0,0,0,0.22)");
+    root.setProperty("--scroll-thumb", isLight ? "rgba(0,0,0,0.24)" : "rgba(255,255,255,0.22)");
+    root.setProperty(
+      "--scroll-thumb-hover",
+      isLight ? "rgba(0,0,0,0.42)" : "rgba(255,255,255,0.38)"
+    );
   } catch (_) {
     // Keep default dark theme fallback.
   }
@@ -451,6 +506,49 @@ function renderSettingsAppRows() {
   settingsAppList.appendChild(frag);
 }
 
+function renderRepaintState(boxSummary, pending) {
+  const cleanBox = boxSummary || "";
+  const isPending = Boolean(pending);
+  const key = `${cleanBox}|${isPending ? 1 : 0}`;
+  if (key === lastRepaintStateKey) return;
+  lastRepaintStateKey = key;
+
+  btnRepaintPaste.classList.toggle("is-ready", Boolean(cleanBox));
+  btnRepaintPaste.title = cleanBox
+    ? `原位贴回（已记住选区：${cleanBox}，复制 AI 重绘图后点此自动对回原位）`
+    : "从剪贴板粘贴 AI 重绘好的图，自动缩放对齐回原位，并停在 50% 半透明方便微调";
+
+  btnRepaintFinish.classList.toggle("is-finish-ready", isPending);
+}
+
+function renderCopiedTextSummary(summary) {
+  const clean = summary || "";
+  if (clean === lastCopiedSummaryKey) return;
+  lastCopiedSummaryKey = clean;
+
+  if (clean) {
+    btnPasteTextStyle.classList.add("is-ready");
+    btnPasteTextStyle.title = `粘贴文字样式（已复制：${clean}）`;
+  } else {
+    btnPasteTextStyle.classList.remove("is-ready");
+    btnPasteTextStyle.title =
+      "将已复制的文字样式粘贴到当前文字图层（不改变文字内容，保持位置稳定）";
+  }
+}
+
+function renderTextAlignState(alignMode) {
+  const norm =
+    alignMode === "left" || alignMode === "center" || alignMode === "right"
+      ? alignMode
+      : "";
+  if (norm === lastTextAlignKey) return;
+  lastTextAlignKey = norm;
+
+  btnAlignLeft.classList.toggle("is-active", norm === "left");
+  btnAlignCenter.classList.toggle("is-active", norm === "center");
+  btnAlignRight.classList.toggle("is-active", norm === "right");
+}
+
 function renderSnapState(available, enabled) {
   const nextKey = `${available ? 1 : 0}:${enabled ? 1 : 0}`;
   if (nextKey === lastSnapRenderKey) return;
@@ -487,9 +585,14 @@ async function refreshSnapState(force = false) {
     const result = await callHostJson("psqt_getSnapState()", { timeoutMs: 4000 });
     if (result.ok) {
       renderSnapState(Boolean(result.available), Boolean(result.enabled));
+      renderTextAlignState(result.textAlign || "");
+      renderCopiedTextSummary(result.copiedTextSummary || "");
+      renderRepaintState(result.repaintBoxSummary || "", Boolean(result.repaintPending));
     }
   } catch (_) {
     renderSnapState(false, false);
+    renderTextAlignState("");
+    renderRepaintState("", false);
   } finally {
     isSnapRefreshing = false;
   }
@@ -543,13 +646,6 @@ function updateExportDirDisplays() {
   btnExportJpg.title = jpgDir
     ? `快速导出 JPG 到：${jpgDir}`
     : "快速导出当前文档为 JPG 到指定目录（首次点击弹出选目录）";
-
-  const pngDir = appState.exportPngDir;
-  exportPngPathEl.textContent = pngDir || "未设置";
-  exportPngPathEl.title = pngDir;
-  btnExportPng.title = pngDir
-    ? `快速导出 PNG 到：${pngDir}`
-    : "快速导出当前文档为 PNG 到指定目录（首次点击弹出选目录）";
 }
 
 function updateSaveDirDisplay(dirPath) {
@@ -579,15 +675,14 @@ function restorePreferences() {
   const savedExportTs = localStorage.getItem(STORAGE_KEYS.EXPORT_TIMESTAMP);
   if (savedExportTs !== null) optExportTimestamp.checked = savedExportTs === "true";
 
-  const savedTrimExportPng = localStorage.getItem(STORAGE_KEYS.TRIM_EXPORT_PNG);
-  if (savedTrimExportPng !== null) optTrimExportPng.checked = savedTrimExportPng === "true";
+  const savedRepaintDiff = localStorage.getItem(STORAGE_KEYS.REPAINT_DIFF);
+  if (savedRepaintDiff !== null) optRepaintDiff.checked = savedRepaintDiff === "true";
 
   const savedQuality = localStorage.getItem(STORAGE_KEYS.JPG_QUALITY);
   if (savedQuality) selectJpgQuality.value = savedQuality;
 
   appState.lastSaveDir = localStorage.getItem(STORAGE_KEYS.LAST_SAVE_DIR) || "";
   appState.exportJpgDir = localStorage.getItem(STORAGE_KEYS.EXPORT_JPG_DIR) || "";
-  appState.exportPngDir = localStorage.getItem(STORAGE_KEYS.EXPORT_PNG_DIR) || "";
   appState.folder1 = loadFolderSlotFromStorage(1);
   appState.folder2 = loadFolderSlotFromStorage(2);
 
@@ -739,35 +834,26 @@ async function handleBlackMaskClick() {
   }
 }
 
-async function pickExportFolder(format) {
-  const isPng = format === "png";
-  const key = isPng ? STORAGE_KEYS.EXPORT_PNG_DIR : STORAGE_KEYS.EXPORT_JPG_DIR;
-  const label = isPng ? "PNG 导出目录" : "JPG 导出目录";
-  const currentDir = isPng ? appState.exportPngDir : appState.exportJpgDir;
-
+async function pickExportJpgFolder() {
   const result = await callHostJson(
-    `psqt_pickFolder(${JSON.stringify(`选择${label}`)}, ${JSON.stringify(currentDir)})`,
+    `psqt_pickFolder("选择JPG 导出目录", ${JSON.stringify(appState.exportJpgDir)})`,
     { timeoutMs: 0 }
   );
   if (!result.ok) throw new Error(result.message || "选择目录失败");
   if (result.cancelled || !result.folder) return "";
 
-  if (isPng) {
-    appState.exportPngDir = result.folder;
-  } else {
-    appState.exportJpgDir = result.folder;
-  }
-  localStorage.setItem(key, result.folder);
+  appState.exportJpgDir = result.folder;
+  localStorage.setItem(STORAGE_KEYS.EXPORT_JPG_DIR, result.folder);
   updateExportDirDisplays();
   return result.folder;
 }
 
-async function handlePickExportDirClick(format) {
+async function handlePickExportJpgDirClick() {
   setActionButtonsDisabled(true);
   try {
-    const chosen = await pickExportFolder(format);
+    const chosen = await pickExportJpgFolder();
     if (chosen) {
-      setStatus(`${format.toUpperCase()} 导出目录已设为：${chosen}`, "success");
+      setStatus(`JPG 导出目录已设为：${chosen}`, "success");
     }
   } catch (err) {
     setStatus(err && err.message ? err.message : String(err), "error");
@@ -776,31 +862,29 @@ async function handlePickExportDirClick(format) {
   }
 }
 
-async function handleQuickExportClick(format) {
+async function handleQuickExportJpgClick() {
   setActionButtonsDisabled(true);
-  const upper = format.toUpperCase();
-  setStatus(`正在导出 ${upper}...`, "idle");
+  setStatus("正在导出 JPG...", "idle");
 
   try {
-    let targetDir = format === "png" ? appState.exportPngDir : appState.exportJpgDir;
+    let targetDir = appState.exportJpgDir;
     if (!targetDir) {
-      targetDir = await pickExportFolder(format);
+      targetDir = await pickExportJpgFolder();
       if (!targetDir) {
-        setStatus(`已取消设置 ${upper} 导出目录`, "idle");
+        setStatus("已取消设置 JPG 导出目录", "idle");
         return;
       }
     }
 
     const useTimestamp = Boolean(optExportTimestamp.checked);
     const quality = Number(selectJpgQuality.value) || 12;
-    const trimPng = Boolean(optTrimExportPng.checked);
 
     // Large posters can take several seconds to encode; allow generous 60s timeout.
     const result = await callHostJson(
-      `psqt_quickExport(${JSON.stringify(format)}, ${JSON.stringify(targetDir)}, ${useTimestamp}, ${quality}, ${trimPng})`,
+      `psqt_quickExportJpg(${JSON.stringify(targetDir)}, ${useTimestamp}, ${quality})`,
       { timeoutMs: 60000 }
     );
-    if (!result.ok) throw new Error(result.message || `导出 ${upper} 失败`);
+    if (!result.ok) throw new Error(result.message || "导出 JPG 失败");
 
     setStatus(result.message, "success");
   } catch (err) {
@@ -815,7 +899,7 @@ async function handleTrimTransparentClick() {
   setStatus("正在去掉透明边...", "idle");
 
   try {
-    const result = await callHostJson("psqt_trimTransparent()", { timeoutMs: 30000 });
+    const result = await callHostJson("psqt_trimTransparent()", { timeoutMs: 45000 });
     if (!result.ok) throw new Error(result.message || "去透明边失败");
 
     setStatus(result.message, "success");
@@ -837,6 +921,111 @@ async function handleFitCanvasClick() {
     });
     if (!result.ok) throw new Error(result.message || "调整图层大小失败");
 
+    setStatus(result.message, "success");
+  } catch (err) {
+    setStatus(err && err.message ? err.message : String(err), "error");
+  } finally {
+    setActionButtonsDisabled(false);
+  }
+}
+
+async function runResetAlignAction(expectedMode, hostCallExpr, labelZh) {
+  setActionButtonsDisabled(true);
+  setStatus(`正在切换文字${labelZh}...`, "idle");
+
+  try {
+    const result = await callHostJson(hostCallExpr, { timeoutMs: 15000 });
+    if (!result.ok) throw new Error(result.message || "文字对齐失败");
+
+    renderTextAlignState(result.textAlign || expectedMode);
+    setStatus(result.message, "success");
+  } catch (err) {
+    setStatus(err && err.message ? err.message : String(err), "error");
+  } finally {
+    setActionButtonsDisabled(false);
+  }
+}
+
+async function handleRepaintCaptureClick() {
+  setActionButtonsDisabled(true);
+  setStatus("正在复制选区原画质并记住位置...", "idle");
+
+  try {
+    const result = await callHostJson("psqt_repaintCapture()", { timeoutMs: 15000 });
+    if (!result.ok) throw new Error(result.message || "框选送修失败");
+
+    renderRepaintState(result.repaintBoxSummary || "", Boolean(result.repaintPending));
+    setStatus(result.message, "success");
+  } catch (err) {
+    setStatus(err && err.message ? err.message : String(err), "error");
+  } finally {
+    setActionButtonsDisabled(false);
+  }
+}
+
+async function handleRepaintPasteClick() {
+  setActionButtonsDisabled(true);
+  setStatus("正在原位贴回并设为半透明对位...", "idle");
+
+  try {
+    const useDiff = Boolean(optRepaintDiff.checked);
+    const result = await callHostJson(`psqt_repaintPaste(${useDiff})`, { timeoutMs: 25000 });
+    if (!result.ok) throw new Error(result.message || "原位贴回失败");
+
+    renderRepaintState(result.repaintBoxSummary || "", Boolean(result.repaintPending));
+    setStatus(result.message, "success");
+  } catch (err) {
+    setStatus(err && err.message ? err.message : String(err), "error");
+  } finally {
+    setActionButtonsDisabled(false);
+  }
+}
+
+async function handleRepaintFinishClick() {
+  setActionButtonsDisabled(true);
+  setStatus("正在恢复 100% 并添加黑蒙版...", "idle");
+
+  try {
+    const result = await callHostJson("psqt_repaintFinish()", { timeoutMs: 15000 });
+    if (!result.ok) throw new Error(result.message || "完工处理失败");
+
+    renderRepaintState(result.repaintBoxSummary || "", false);
+    setStatus(result.message, "success");
+  } catch (err) {
+    setStatus(err && err.message ? err.message : String(err), "error");
+  } finally {
+    setActionButtonsDisabled(false);
+  }
+}
+
+async function handleCopyTextStyleClick() {
+  setActionButtonsDisabled(true);
+  setStatus("正在复制文字样式...", "idle");
+
+  try {
+    const result = await callHostJson("psqt_copyTextStyle()", { timeoutMs: 10000 });
+    if (!result.ok) throw new Error(result.message || "复制文字样式失败");
+
+    renderCopiedTextSummary(result.summary || "");
+    setStatus(result.message, "success");
+  } catch (err) {
+    setStatus(err && err.message ? err.message : String(err), "error");
+  } finally {
+    setActionButtonsDisabled(false);
+  }
+}
+
+async function handlePasteTextStyleClick() {
+  setActionButtonsDisabled(true);
+  setStatus("正在粘贴文字样式...", "idle");
+
+  try {
+    const result = await callHostJson("psqt_pasteTextStyle()", { timeoutMs: 20000 });
+    if (!result.ok) throw new Error(result.message || "粘贴文字样式失败");
+
+    if (result.textAlign) {
+      renderTextAlignState(result.textAlign);
+    }
     setStatus(result.message, "success");
   } catch (err) {
     setStatus(err && err.message ? err.message : String(err), "error");
@@ -1092,8 +1281,8 @@ optExportTimestamp.addEventListener("change", () => {
   localStorage.setItem(STORAGE_KEYS.EXPORT_TIMESTAMP, String(optExportTimestamp.checked));
 });
 
-optTrimExportPng.addEventListener("change", () => {
-  localStorage.setItem(STORAGE_KEYS.TRIM_EXPORT_PNG, String(optTrimExportPng.checked));
+optRepaintDiff.addEventListener("change", () => {
+  localStorage.setItem(STORAGE_KEYS.REPAINT_DIFF, String(optRepaintDiff.checked));
 });
 
 selectJpgQuality.addEventListener("change", () => {
@@ -1119,11 +1308,26 @@ btnToggleSnap.addEventListener("click", handleToggleSnapClick);
 btnResize1440.addEventListener("click", handleResize1440Click);
 btnBlackMask.addEventListener("click", handleBlackMaskClick);
 btnFitCanvas.addEventListener("click", handleFitCanvasClick);
+btnAlignLeft.addEventListener("click", (e) => {
+  e.stopPropagation();
+  runResetAlignAction("left", "psqt_doTextAlignLeft()", "左对齐");
+});
+btnAlignCenter.addEventListener("click", (e) => {
+  e.stopPropagation();
+  runResetAlignAction("center", "psqt_doTextAlignCenter()", "居中对齐");
+});
+btnAlignRight.addEventListener("click", (e) => {
+  e.stopPropagation();
+  runResetAlignAction("right", "psqt_doTextAlignRight()", "右对齐");
+});
+btnCopyTextStyle.addEventListener("click", handleCopyTextStyleClick);
+btnPasteTextStyle.addEventListener("click", handlePasteTextStyleClick);
+btnRepaintCapture.addEventListener("click", handleRepaintCaptureClick);
+btnRepaintPaste.addEventListener("click", handleRepaintPasteClick);
+btnRepaintFinish.addEventListener("click", handleRepaintFinishClick);
 btnTrimTransparent.addEventListener("click", handleTrimTransparentClick);
-btnExportJpg.addEventListener("click", () => handleQuickExportClick("jpg"));
-btnExportPng.addEventListener("click", () => handleQuickExportClick("png"));
-btnPickExportJpg.addEventListener("click", () => handlePickExportDirClick("jpg"));
-btnPickExportPng.addEventListener("click", () => handlePickExportDirClick("png"));
+btnExportJpg.addEventListener("click", handleQuickExportJpgClick);
+btnPickExportJpg.addEventListener("click", handlePickExportJpgDirClick);
 btnFolder1.addEventListener("click", () => handleQuickFolderClick(1));
 btnFolder2.addEventListener("click", () => handleQuickFolderClick(2));
 btnPickFolder1.addEventListener("click", () => handlePickFolderSlotClick(1));
@@ -1131,10 +1335,15 @@ btnPickFolder2.addEventListener("click", () => handlePickFolderSlotClick(2));
 btnAddApp.addEventListener("click", handleAddAppClick);
 btnAppLauncher.addEventListener("click", handleAppLauncherClick);
 
-window.addEventListener("focus", () => refreshSnapState(false));
-document.body.addEventListener("mouseenter", () => refreshSnapState(false));
+window.addEventListener("focus", () => {
+  if (!checkHotReloadOnDisk()) refreshSnapState(false);
+});
+document.body.addEventListener("mouseenter", () => {
+  if (!checkHotReloadOnDisk()) refreshSnapState(false);
+});
 
 // Fast synchronous paint initialization (zero ExtendScript IPC before first frame)
+bootBundleMtime = getBundleMaxMtime();
 syncPhotoshopTheme();
 restorePreferences();
 

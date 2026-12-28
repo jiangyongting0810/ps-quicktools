@@ -44,15 +44,15 @@
           <Geometry>
             <Size>
               <Height>68</Height>
-              <Width>1040</Width>
+              <Width>1180</Width>
             </Size>
             <MinSize>
               <Height>54</Height>
               <Width>240</Width>
             </MinSize>
             <MaxSize>
-              <Height>600</Height>
-              <Width>1400</Width>
+              <Height>900</Height>
+              <Width>1800</Width>
             </MaxSize>
           </Geometry>
           <Icons>
