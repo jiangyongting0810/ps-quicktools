@@ -6,6 +6,9 @@ const STORAGE_KEYS = {
   STRETCH_FIT: "psqt_stretch_fit",
   EXPORT_TIMESTAMP: "psqt_export_timestamp",
   REPAINT_DIFF: "psqt_repaint_diff",
+  SLICE_HEIGHT: "psqt_slice_height",
+  SLICE_OPEN_FOLDER: "psqt_slice_open_folder",
+  LAST_SLICE_DIR: "psqt_last_slice_dir",
   EXPORT_JPG_DIR: "psqt_export_jpg_dir",
   JPG_QUALITY: "psqt_jpg_quality",
   FOLDER_1: "psqt_quick_folder_1",
@@ -13,7 +16,7 @@ const STORAGE_KEYS = {
   APPS: "psqt_quick_apps"
 };
 
-const EXPECTED_HOST_VERSION = "2.5.0";
+const EXPECTED_HOST_VERSION = "2.6.1";
 
 // Cached DOM references
 const btnLevelsClip = document.getElementById("btn-levels-clip");
@@ -32,6 +35,7 @@ const btnRepaintPaste = document.getElementById("btn-repaint-paste");
 const btnRepaintFinish = document.getElementById("btn-repaint-finish");
 const btnTrimTransparent = document.getElementById("btn-trim-transparent");
 const btnExportJpg = document.getElementById("btn-export-jpg");
+const btnSliceLong = document.getElementById("btn-slice-long");
 const btnFolder1 = document.getElementById("btn-folder-1");
 const btnFolder2 = document.getElementById("btn-folder-2");
 const btnAppLauncher = document.getElementById("btn-app-launcher");
@@ -55,6 +59,8 @@ const optPreferDocDir = document.getElementById("opt-prefer-doc-dir");
 const optStretchFit = document.getElementById("opt-stretch-fit");
 const optExportTimestamp = document.getElementById("opt-export-timestamp");
 const optRepaintDiff = document.getElementById("opt-repaint-diff");
+const optSliceOpenFolder = document.getElementById("opt-slice-open-folder");
+const inputSliceHeight = document.getElementById("input-slice-height");
 const selectJpgQuality = document.getElementById("select-jpg-quality");
 const exportJpgPathEl = document.getElementById("export-jpg-path");
 const btnPickExportJpg = document.getElementById("btn-pick-export-jpg");
@@ -72,6 +78,7 @@ const btnPickFolder2 = document.getElementById("btn-pick-folder-2");
 const btnAddApp = document.getElementById("btn-add-app");
 const settingsAppList = document.getElementById("settings-app-list");
 const statusBar = document.getElementById("status-bar");
+const pluginUpdatedAtEl = document.getElementById("plugin-updated-at");
 
 const ACTION_BUTTONS = [
   btnLevelsClip,
@@ -90,6 +97,7 @@ const ACTION_BUTTONS = [
   btnRepaintFinish,
   btnTrimTransparent,
   btnExportJpg,
+  btnSliceLong,
   btnFolder1,
   btnFolder2,
   btnAppLauncher,
@@ -123,6 +131,7 @@ let isSettingsAppsDirty = true;
 // In-memory configuration cache (avoids repeated localStorage reads + JSON.parse)
 const appState = {
   lastSaveDir: "",
+  lastSliceDir: "",
   exportJpgDir: "",
   folder1: { label: "目录1", path: "" },
   folder2: { label: "目录2", path: "" },
@@ -678,10 +687,17 @@ function restorePreferences() {
   const savedRepaintDiff = localStorage.getItem(STORAGE_KEYS.REPAINT_DIFF);
   if (savedRepaintDiff !== null) optRepaintDiff.checked = savedRepaintDiff === "true";
 
+  const savedSliceOpen = localStorage.getItem(STORAGE_KEYS.SLICE_OPEN_FOLDER);
+  if (savedSliceOpen !== null) optSliceOpenFolder.checked = savedSliceOpen === "true";
+
+  const savedSliceHeight = localStorage.getItem(STORAGE_KEYS.SLICE_HEIGHT);
+  if (savedSliceHeight) inputSliceHeight.value = savedSliceHeight;
+
   const savedQuality = localStorage.getItem(STORAGE_KEYS.JPG_QUALITY);
   if (savedQuality) selectJpgQuality.value = savedQuality;
 
   appState.lastSaveDir = localStorage.getItem(STORAGE_KEYS.LAST_SAVE_DIR) || "";
+  appState.lastSliceDir = localStorage.getItem(STORAGE_KEYS.LAST_SLICE_DIR) || "";
   appState.exportJpgDir = localStorage.getItem(STORAGE_KEYS.EXPORT_JPG_DIR) || "";
   appState.folder1 = loadFolderSlotFromStorage(1);
   appState.folder2 = loadFolderSlotFromStorage(2);
@@ -854,6 +870,52 @@ async function handlePickExportJpgDirClick() {
     const chosen = await pickExportJpgFolder();
     if (chosen) {
       setStatus(`JPG 导出目录已设为：${chosen}`, "success");
+    }
+  } catch (err) {
+    setStatus(err && err.message ? err.message : String(err), "error");
+  } finally {
+    setActionButtonsDisabled(false);
+  }
+}
+
+async function handleSliceLongClick() {
+  setActionButtonsDisabled(true);
+  setStatus("请选择超长切图保存文件夹...", "idle");
+
+  try {
+    const startDir = appState.lastSliceDir || appState.exportJpgDir || "";
+    const pickRes = await callHostJson(
+      `psqt_pickFolder("选择超长切图保存位置", ${JSON.stringify(startDir)})`,
+      { timeoutMs: 0 }
+    );
+    if (!pickRes.ok) throw new Error(pickRes.message || "选择目录失败");
+    if (pickRes.cancelled || !pickRes.folder) {
+      setStatus("已取消超长切图", "idle");
+      return;
+    }
+
+    const outDir = pickRes.folder;
+    appState.lastSliceDir = outDir;
+    localStorage.setItem(STORAGE_KEYS.LAST_SLICE_DIR, outDir);
+
+    let sliceHeight = parseInt(inputSliceHeight.value, 10);
+    if (!Number.isFinite(sliceHeight) || sliceHeight < 200) sliceHeight = 1500;
+    if (sliceHeight > 28000) sliceHeight = 28000;
+    const quality = parseInt(selectJpgQuality.value, 10) || 12;
+
+    setStatus("正在分段切图并导出 JPG，请稍候...", "idle");
+    const result = await callHostJson(
+      `psqt_sliceLongImage(${JSON.stringify(outDir)}, ${sliceHeight}, ${quality})`,
+      { timeoutMs: 180000 }
+    );
+    if (!result.ok) throw new Error(result.message || "超长切图失败");
+
+    setStatus(result.message, "success");
+
+    if (optSliceOpenFolder.checked) {
+      try {
+        tryOpenFolderViaNode(outDir);
+      } catch (_) {}
     }
   } catch (err) {
     setStatus(err && err.message ? err.message : String(err), "error");
@@ -1285,6 +1347,18 @@ optRepaintDiff.addEventListener("change", () => {
   localStorage.setItem(STORAGE_KEYS.REPAINT_DIFF, String(optRepaintDiff.checked));
 });
 
+optSliceOpenFolder.addEventListener("change", () => {
+  localStorage.setItem(STORAGE_KEYS.SLICE_OPEN_FOLDER, String(optSliceOpenFolder.checked));
+});
+
+inputSliceHeight.addEventListener("change", () => {
+  let val = parseInt(inputSliceHeight.value, 10);
+  if (!Number.isFinite(val) || val < 200) val = 1500;
+  if (val > 28000) val = 28000;
+  inputSliceHeight.value = String(val);
+  localStorage.setItem(STORAGE_KEYS.SLICE_HEIGHT, String(val));
+});
+
 selectJpgQuality.addEventListener("change", () => {
   localStorage.setItem(STORAGE_KEYS.JPG_QUALITY, selectJpgQuality.value);
 });
@@ -1327,6 +1401,7 @@ btnRepaintPaste.addEventListener("click", handleRepaintPasteClick);
 btnRepaintFinish.addEventListener("click", handleRepaintFinishClick);
 btnTrimTransparent.addEventListener("click", handleTrimTransparentClick);
 btnExportJpg.addEventListener("click", handleQuickExportJpgClick);
+btnSliceLong.addEventListener("click", handleSliceLongClick);
 btnPickExportJpg.addEventListener("click", handlePickExportJpgDirClick);
 btnFolder1.addEventListener("click", () => handleQuickFolderClick(1));
 btnFolder2.addEventListener("click", () => handleQuickFolderClick(2));
@@ -1342,8 +1417,19 @@ document.body.addEventListener("mouseenter", () => {
   if (!checkHotReloadOnDisk()) refreshSnapState(false);
 });
 
+function renderPluginUpdatedTime(mtimeMs) {
+  if (!pluginUpdatedAtEl) return;
+  const dt = mtimeMs > 0 ? new Date(mtimeMs) : new Date();
+  const pad2 = (n) => (n < 10 ? `0${n}` : String(n));
+  const shortText = `更新 ${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+  const fullText = `v${EXPECTED_HOST_VERSION} · 更新于 ${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}:${pad2(dt.getSeconds())}`;
+  pluginUpdatedAtEl.textContent = shortText;
+  pluginUpdatedAtEl.title = fullText;
+}
+
 // Fast synchronous paint initialization (zero ExtendScript IPC before first frame)
 bootBundleMtime = getBundleMaxMtime();
+renderPluginUpdatedTime(bootBundleMtime);
 syncPhotoshopTheme();
 restorePreferences();
 

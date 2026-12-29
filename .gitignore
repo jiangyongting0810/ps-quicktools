@@ -7,3 +7,7 @@ Desktop.ini
 *.log
 *.tmp
 *.bak
+
+# Local third-party reference files (do not upload)
+燕窝工具箱.zip
+燕窝工具箱/

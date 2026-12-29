@@ -31,7 +31,7 @@
 
 ---
 
-## 3. 已实现功能清单（共 13 项，当前版本 `2.5.0`）
+## 3. 已实现功能清单（共 14 项，当前版本 `2.6.1`）
 
 1. **色阶置入** (`psqt_addLevelsAndClip`)：新建色阶调整图层并剪贴到下方图层；支持自动解锁背景图层与多选分别添加。
 2. **黑蒙版** (`psqt_addBlackMask`)：添加黑色（隐藏全部）图层蒙版（若已有蒙版则选中通道填黑），完成后自动切换到画笔工具（`paintbrushTool`）并将前景色设为纯白（`#FFFFFF`）。
@@ -44,8 +44,9 @@
 9. **文字样式复制/粘贴** (`psqt_copyTextStyle` / `psqt_pasteTextStyle`)：二合一分段按钮（`字复制 | 粘贴`），选取最长非空白字符段并严格按子级优先提取真实视觉字号/行距/基线偏移（避免被 `baseParentStyle` 默认 12pt 覆盖），粘贴后自动做视觉字号校准并始终稳住原视觉中心位置。
 10. **时间储存** (`psqt_saveAsWithTimestamp`)：调起 PS 原生「存储为」弹窗并预填 `YYYYMMDDHHmmss.psd`；优先当前文档目录或记住上次目录。
 11. **导出JPG** (`psqt_quickExportJpg`)：记忆导出目录，使用 `saveAs(..., asCopy=true)` 静默导出 JPG（不触发 Save for Web 8192px 限制）；重名自动 `_1`、`_2`（已移除不常用的 PNG 导出）。
-12. **目录1 / 目录2**：Node.js 直调 `explorer.exe` 打开配置目录（无 Node 时回退 `psqt_openFolder`）。
-13. **跳软件**：配置多个 `.exe` / `.lnk`，优先通过 `bin/launch-app.exe` 激活已有窗口或启动程序。
+12. **超长切图** (`psqt_sliceLongImage`)：突破 Photoshop 30000px 上限分段导出 JPG；有水平参考线按参考线切（单段超 28000px 自动细分），无参考线按设置高度（`psqt_slice_height`，默认 `1500px`）等分；每次弹窗选目录（记忆上次目录 `psqt_last_slice_dir`），后台仅合并复制 1 次临时平面图并逐段 `crop` + `saveAs` + 还原 `baseHistory`，切完可自动打开目录。
+13. **目录1 / 目录2**：Node.js 直调 `explorer.exe` 打开配置目录（无 Node 时回退 `psqt_openFolder`）。
+14. **跳软件**：配置多个 `.exe` / `.lnk`，优先通过 `bin/launch-app.exe` 激活已有窗口或启动程序。
 
 ---
 
@@ -56,7 +57,7 @@
    - ActionID 使用 `psqt_c2t()` / `psqt_s2t()` 缓存；返回值统一用 `psqt_result(ok, message, extra)`（已处理 `\t` 及 `0x00~0x1F` 控制字符转义）。
    - 修改文档状态的指令必须用 `doc.suspendHistory(...)` 包裹以支持单步 `Ctrl+Z`，并在 `finally` 中恢复 `app.preferences.rulerUnits` / `app.displayDialogs`。
 2. **修改 `jsx/host.jsx` 后必须同步递增版本号**：
-   - 同时修改 `jsx/host.jsx` 中的 `PSQT_HOST_VERSION` 与 `index.js` 中的 `EXPECTED_HOST_VERSION`（当前 `2.5.0`）。面板已内置 `checkHotReloadOnDisk()`（鼠标移入或获焦时检测磁盘文件更新时间自动重载）及 `callHostJson` 顶层版本校验重载。
+   - 同时修改 `jsx/host.jsx` 中的 `PSQT_HOST_VERSION` 与 `index.js` 中的 `EXPECTED_HOST_VERSION`（当前 `2.6.1`）。面板已内置 `checkHotReloadOnDisk()`（鼠标移入或获焦时检测磁盘文件更新时间自动重载）、状态栏右侧更新时间展示及 `callHostJson` 顶层版本校验重载。
 3. **Photoshop 文字引擎踩坑备忘**：
    - `charIDToTypeID("Cntr")` 反向 `typeIDToStringID` 会映射到 `"contrast"` 而非 `"center"`，读取/设置段落对齐优先使用 DOM `layer.textItem.justification`（注意未初始化图层读 `justification` 可能抛 Error 8800 需兜底）。
    - 读取文字字号/行距时切勿让 `baseParentStyle`/`defaultStyle` 的默认 `impliedFontSize`（12pt）覆盖子级 `rawTextStyle` 的显式 `size`。

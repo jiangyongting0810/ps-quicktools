@@ -2,7 +2,7 @@
  * PS 常用工具箱 - ExtendScript 宿主脚本（高性能与高稳定性优化版，兼容 Photoshop CC 2018 ~ 2022+）
  */
 
-var PSQT_HOST_VERSION = "2.5.0";
+var PSQT_HOST_VERSION = "2.6.1";
 var PSQT_C2T_CACHE = {};
 var PSQT_S2T_CACHE = {};
 var PSQT_VIEW_MENU_INDEX = -1;
@@ -2357,5 +2357,205 @@ function psqt_repaintFinish() {
     return psqt_result(false, err && err.message ? err.message : String(err));
   } finally {
     delete $.global.__psqt_runRepaintFinish;
+  }
+}
+
+function psqt_padSliceIndex(num, digits) {
+  var s = String(num);
+  while (s.length < digits) {
+    s = "0" + s;
+  }
+  return s;
+}
+
+/**
+ * 超长详情页分段切图（彻底突破 Photoshop 30000px JPG / 8192px Web 导出上限）：
+ * - 若当前文档存在水平参考线，优先按水平参考线精准切分（单段超 28000px 时自动细分防止超限）；
+ * - 若无水平参考线，则按固定高度 sliceHeightPx 从上到下等分切图；
+ * - 后台只合并复制 1 次临时平面图，逐段抠出并导出 JPG 后立即释放内存，不修改原分层文件。
+ */
+function psqt_sliceLongImage(targetDir, sliceHeightPx, quality) {
+  if (app.documents.length === 0) {
+    return psqt_result(false, "请先在 Photoshop 中打开一个文档。");
+  }
+
+  var outFolder = targetDir ? new Folder(targetDir) : null;
+  if (!outFolder || !outFolder.exists) {
+    return psqt_result(false, "保存文件夹无效或不存在，请重新选择目录。");
+  }
+
+  var srcDoc = app.activeDocument;
+  var prevUnits = app.preferences.rulerUnits;
+  var prevDialogs = app.displayDialogs;
+  app.preferences.rulerUnits = Units.PIXELS;
+  app.displayDialogs = DialogModes.NO;
+
+  var flatDoc = null;
+  var sliceDoc = null;
+
+  try {
+    var docW = Math.round(srcDoc.width.as("px"));
+    var docH = Math.round(srcDoc.height.as("px"));
+    var docRes = srcDoc.resolution || 72.0;
+
+    if (docW < 1 || docH < 1) {
+      return psqt_result(false, "当前文档尺寸异常，无法切图。");
+    }
+    if (docW > 30000) {
+      return psqt_result(false, "当前文档宽度超过 30000px，JPG 格式不支持，请先缩小宽度。");
+    }
+
+    var maxSafeH = 28000;
+    var stepH = parseInt(sliceHeightPx, 10);
+    if (isNaN(stepH) || stepH < 200) stepH = 1500;
+    if (stepH > maxSafeH) stepH = maxSafeH;
+
+    var q = parseInt(quality, 10);
+    if (isNaN(q) || q < 1 || q > 12) q = 12;
+
+    // 1. Collect valid horizontal guides inside (0, docH)
+    var hGuides = [];
+    try {
+      var guides = srcDoc.guides;
+      for (var i = 0; i < guides.length; i++) {
+        if (guides[i].direction === Direction.HORIZONTAL) {
+          var gy = Math.round(guides[i].coordinate.as("px"));
+          if (gy > 0 && gy < docH) {
+            hGuides.push(gy);
+          }
+        }
+      }
+    } catch (ignoreGuides) {}
+
+    hGuides.sort(function (a, b) {
+      return a - b;
+    });
+
+    var uniqueGuides = [];
+    for (var u = 0; u < hGuides.length; u++) {
+      if (uniqueGuides.length === 0 || hGuides[u] !== uniqueGuides[uniqueGuides.length - 1]) {
+        uniqueGuides.push(hGuides[u]);
+      }
+    }
+
+    var usedGuides = uniqueGuides.length > 0;
+    var segments = [];
+    if (usedGuides) {
+      var cuts = [0];
+      for (var g = 0; g < uniqueGuides.length; g++) {
+        cuts.push(uniqueGuides[g]);
+      }
+      cuts.push(docH);
+
+      for (var c = 0; c < cuts.length - 1; c++) {
+        var segStart = cuts[c];
+        var segEnd = cuts[c + 1];
+        if (segEnd - segStart <= maxSafeH) {
+          segments.push({ top: segStart, bottom: segEnd });
+        } else {
+          var subY = segStart;
+          while (subY < segEnd) {
+            var subEnd = Math.min(segEnd, subY + stepH);
+            segments.push({ top: subY, bottom: subEnd });
+            subY = subEnd;
+          }
+        }
+      }
+    } else {
+      var curY = 0;
+      while (curY < docH) {
+        var nextY = Math.min(docH, curY + stepH);
+        segments.push({ top: curY, bottom: nextY });
+        curY = nextY;
+      }
+    }
+
+    if (segments.length === 0) {
+      return psqt_result(false, "未能生成有效切片区域。");
+    }
+
+    // 2. Duplicate merged once (zero modification to original layered PSB/PSD)
+    flatDoc = srcDoc.duplicate("__psqt_slice_flat__", true);
+    app.activeDocument = flatDoc;
+
+    if (flatDoc.bitsPerChannel !== BitsPerChannelType.EIGHT) {
+      flatDoc.bitsPerChannel = BitsPerChannelType.EIGHT;
+    }
+    if (
+      flatDoc.mode === DocumentMode.INDEXEDCOLOR ||
+      flatDoc.mode === DocumentMode.BITMAP ||
+      flatDoc.mode === DocumentMode.LAB ||
+      flatDoc.mode === DocumentMode.MULTICHANNEL
+    ) {
+      flatDoc.changeMode(ChangeMode.RGB);
+    }
+    try {
+      flatDoc.flatten();
+    } catch (ignoreFlat) {}
+
+    var jpgOpts = new JPEGSaveOptions();
+    jpgOpts.quality = q;
+    jpgOpts.embedColorProfile = true;
+    jpgOpts.formatOptions = FormatOptions.STANDARDBASELINE;
+    jpgOpts.matte = MatteType.WHITE;
+
+    var digits = segments.length >= 100 ? 3 : 2;
+    var exportedCount = 0;
+    var baseHistory = flatDoc.activeHistoryState;
+
+    // 3. Crop directly on flatDoc & restore single baseHistory state (zero clipboard usage, zero RAM spike)
+    for (var s = 0; s < segments.length; s++) {
+      var segTop = segments[s].top;
+      var segBottom = segments[s].bottom;
+      if (segBottom - segTop < 1) continue;
+
+      flatDoc.crop([
+        UnitValue(0, "px"),
+        UnitValue(segTop, "px"),
+        UnitValue(docW, "px"),
+        UnitValue(segBottom, "px")
+      ]);
+
+      var fileName = psqt_padSliceIndex(s + 1, digits) + ".jpg";
+      var outFile = new File(outFolder.fsName + "/" + fileName);
+      flatDoc.saveAs(outFile, jpgOpts, true, Extension.LOWERCASE);
+
+      flatDoc.activeHistoryState = baseHistory;
+      exportedCount++;
+    }
+
+    flatDoc.close(SaveOptions.DONOTSAVECHANGES);
+    flatDoc = null;
+    app.activeDocument = srcDoc;
+
+    var modeDesc = usedGuides
+      ? "按参考线"
+      : "按 " + stepH + "px 等分";
+    return psqt_result(
+      true,
+      "超长切图完成（" + modeDesc + "）：共导出 " + exportedCount + " 张 JPG（原图 " + docW + "×" + docH + " px）",
+      {
+        count: exportedCount,
+        folder: outFolder.fsName
+      }
+    );
+  } catch (err) {
+    return psqt_result(false, err && err.message ? err.message : String(err));
+  } finally {
+    if (sliceDoc) {
+      try {
+        sliceDoc.close(SaveOptions.DONOTSAVECHANGES);
+      } catch (e1) {}
+    }
+    if (flatDoc) {
+      try {
+        flatDoc.close(SaveOptions.DONOTSAVECHANGES);
+      } catch (e2) {}
+    }
+    try {
+      app.activeDocument = srcDoc;
+    } catch (e3) {}
+    app.preferences.rulerUnits = prevUnits;
+    app.displayDialogs = prevDialogs;
   }
 }
